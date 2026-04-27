@@ -19,6 +19,7 @@ public class XMLConstants {
 	public static final String PATHELEMENT_TAG = "pathelement";
 	public static final String ADDITIONAL_FLOW_CONDITION_TAG = "additionalflowcondition";
 	public static final String SIGNATURE_ON_PATH_TAG = "signatureonpath";
+	public static final String SIGNATURE_ON_RECEIVER_PATH_TAG = "signatureonreceiverpath";
 	public static final String CLASS_NAME_ON_PATH_TAG = "classnameonpath";
 	public static final String CLASS_NAME_ATTRIBUTE = "className";
 	public static final String EXCLUDE_CLASS_NAME_TAG = "excludeclassname";

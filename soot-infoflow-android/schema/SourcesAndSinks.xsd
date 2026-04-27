@@ -103,6 +103,11 @@
 					<xs:attribute name="signature" type="xs:string" />
 				</xs:complexType>
 			</xs:element>
+			<xs:element name="signatureOnReceiverPath">
+				<xs:complexType>
+					<xs:attribute name="signature" type="xs:string" />
+				</xs:complexType>
+			</xs:element>
 			<xs:element name="classNameOnPath">
 				<xs:complexType>
 					<xs:attribute name="className" type="xs:string" />

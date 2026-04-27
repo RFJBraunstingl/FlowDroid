@@ -6,7 +6,11 @@ import java.util.Set;
 
 import heros.solver.Pair;
 import soot.*;
+import soot.jimple.AssignStmt;
+import soot.jimple.InstanceInvokeExpr;
+import soot.jimple.InvokeExpr;
 import soot.jimple.Stmt;
+import soot.jimple.infoflow.data.AccessPath;
 import soot.jimple.infoflow.results.*;
 import soot.jimple.infoflow.sourcesSinks.definitions.SourceSinkCondition;
 import soot.util.MultiMap;
@@ -22,9 +26,11 @@ public class AdditionalFlowCondition extends SourceSinkCondition {
 
     private final Set<String> classNamesOnPath;
     private final Set<String> signaturesOnPath;
+    private final Set<String> signaturesOnReceiverPath;
     private final Set<String> excludedClassNames;
 
     private Set<SootMethod> methodsOnPath = null;
+    private Set<SootMethod> methodsOnReceiverPath = null;
     private Set<SootClass> classesOnPath = null;
     private Set<SootClass> excludedClasses = null;
 
@@ -33,14 +39,21 @@ public class AdditionalFlowCondition extends SourceSinkCondition {
      *
      * @param classNamesOnPath class names that have to be on the path
      * @param signaturesOnPath signatures that have to be on the path
+     * @param signaturesOnReceiverPath signatures that must be on the provenance path of the sink receiver
      * @param excludedClassNames class names of primary sinks that should be filtered without context,
      *                           e.g. ByteArrayOutputStream for OutputStream
      */
     public AdditionalFlowCondition(Set<String> classNamesOnPath, Set<String> signaturesOnPath,
-                                   Set<String> excludedClassNames) {
+                                   Set<String> signaturesOnReceiverPath, Set<String> excludedClassNames) {
         this.classNamesOnPath = classNamesOnPath;
         this.signaturesOnPath = signaturesOnPath;
+        this.signaturesOnReceiverPath = signaturesOnReceiverPath;
         this.excludedClassNames = excludedClassNames;
+    }
+
+    public AdditionalFlowCondition(Set<String> classNamesOnPath, Set<String> signaturesOnPath,
+                                   Set<String> excludedClassNames) {
+        this(classNamesOnPath, signaturesOnPath, Collections.emptySet(), excludedClassNames);
     }
 
     @Override
@@ -55,10 +68,14 @@ public class AdditionalFlowCondition extends SourceSinkCondition {
 
         // Get the connected flows
         final Stmt sinkStmt = result.getSink().getStmt();
-        final Type baseType = result.getSource().getAccessPath().getBaseType();
         // Shortcut: There won't be a path if the class is excluded anyway
         ensureSootClassesOfExcludedClasses();
-        if (this.classMatches(baseType.toString(), excludedClasses))
+        Type baseType = null;
+        if (sinkStmt != null && sinkStmt.containsInvokeExpr() && sinkStmt.getInvokeExpr() instanceof InstanceInvokeExpr)
+            baseType = ((InstanceInvokeExpr) sinkStmt.getInvokeExpr()).getBase().getType();
+        else if (result.getSource() != null && result.getSource().getAccessPath() != null)
+            baseType = result.getSource().getAccessPath().getBaseType();
+        if (baseType != null && this.classMatches(baseType.toString(), excludedClasses))
             return false;
 
         // Because we injected the taint in the SecondaryFlowGenerator with a SecondarySinkDefinition,
@@ -70,32 +87,75 @@ public class AdditionalFlowCondition extends SourceSinkCondition {
         ensureSootClassesOnPath();
         boolean classMatch = classesOnPath == null || classesOnPath.isEmpty()
                 || flows.getO2().stream().anyMatch(c -> this.classMatches(c, classesOnPath));
+        boolean receiverMatch = receiverSignaturesMatch(additionalResults, sinkStmt);
 
-        return sigMatch && classMatch;
+        return sigMatch && classMatch && receiverMatch;
     }
 
     private boolean signatureMatches(String sig) {
+        return signatureMatches(sig, methodsOnPath);
+    }
+
+    private boolean signatureMatches(String sig, Set<SootMethod> methodsToMatch) {
         SootMethod sm = Scene.v().grabMethod(sig);
         if (sm == null)
             return false;
 
-        if (methodsOnPath.contains(sm))
+        if (methodsToMatch.contains(sm))
             return true;
 
         for (SootClass ifc : sm.getDeclaringClass().getInterfaces()) {
             SootMethod superMethod = ifc.getMethodUnsafe(sm.getSubSignature());
-            if (superMethod != null && methodsOnPath.contains(superMethod))
+            if (superMethod != null && methodsToMatch.contains(superMethod))
                 return true;
         }
 
         SootClass superClass = sm.getDeclaringClass().getSuperclassUnsafe();
         while (superClass != null) {
             SootMethod superMethod = superClass.getMethodUnsafe(sm.getSubSignature());
-            if (superMethod != null && methodsOnPath.contains(superMethod))
+            if (superMethod != null && methodsToMatch.contains(superMethod))
                 return true;
             superClass = superClass.getSuperclassUnsafe();
         }
 
+        return false;
+    }
+
+    private boolean receiverSignaturesMatch(MultiMap<ResultSinkInfo, ResultSourceInfo> additionalResults,
+                                            Stmt primarySinkStmt) {
+        if (signaturesOnReceiverPath == null || signaturesOnReceiverPath.isEmpty())
+            return true;
+
+        ensureSootMethodsOnReceiverPath();
+        for (ResultSinkInfo secondarySinkInfo : additionalResults.keySet()) {
+            for (ResultSourceInfo secondarySourceInfo : additionalResults.get(secondarySinkInfo)) {
+                if (secondarySourceInfo.getStmt() != primarySinkStmt
+                        || !(secondarySourceInfo.getDefinition() instanceof ConditionalSecondarySourceDefinition))
+                    continue;
+
+                Stmt[] path = secondarySourceInfo.getPath();
+                AccessPath[] pathAPs = secondarySourceInfo.getPathAccessPaths();
+                if (path == null || pathAPs == null)
+                    continue;
+
+                int length = Math.min(path.length, pathAPs.length);
+                for (int i = 0; i < length; i++) {
+                    Stmt stmt = path[i];
+                    if (!(stmt instanceof AssignStmt) || !stmt.containsInvokeExpr())
+                        continue;
+
+                    InvokeExpr invokeExpr = stmt.getInvokeExpr();
+                    if (!signatureMatches(invokeExpr.getMethod().getSignature(), methodsOnReceiverPath))
+                        continue;
+
+                    AccessPath pathAP = pathAPs[i];
+                    Value taintedValue = pathAP == null ? null : pathAP.getPlainValue();
+                    Value leftOp = ((AssignStmt) stmt).getLeftOp();
+                    if (taintedValue != null && leftOp.equivTo(taintedValue))
+                        return true;
+                }
+            }
+        }
         return false;
     }
 
@@ -125,7 +185,10 @@ public class AdditionalFlowCondition extends SourceSinkCondition {
     @Override
     public Set<SootMethod> getReferencedMethods() {
         ensureSootMethodsOnPath();
-        return methodsOnPath;
+        ensureSootMethodsOnReceiverPath();
+        Set<SootMethod> referencedMethods = new HashSet<>(methodsOnPath);
+        referencedMethods.addAll(methodsOnReceiverPath);
+        return referencedMethods;
     }
 
     @Override
@@ -147,6 +210,10 @@ public class AdditionalFlowCondition extends SourceSinkCondition {
      */
     public Set<String> getSignaturesOnPath() {
         return Collections.unmodifiableSet(signaturesOnPath);
+    }
+
+    public Set<String> getSignaturesOnReceiverPath() {
+        return Collections.unmodifiableSet(signaturesOnReceiverPath);
     }
 
     /**
@@ -179,6 +246,19 @@ public class AdditionalFlowCondition extends SourceSinkCondition {
                     SootMethod sm = Scene.v().grabMethod(sig);
                     if (sm != null)
                         methodsOnPath.add(sm);
+                }
+            }
+        }
+    }
+
+    private void ensureSootMethodsOnReceiverPath() {
+        if (methodsOnReceiverPath == null) {
+            methodsOnReceiverPath = new HashSet<>();
+            if (signaturesOnReceiverPath != null && !signaturesOnReceiverPath.isEmpty()) {
+                for (String sig : signaturesOnReceiverPath) {
+                    SootMethod sm = Scene.v().grabMethod(sig);
+                    if (sm != null)
+                        methodsOnReceiverPath.add(sm);
                 }
             }
         }
@@ -260,7 +340,8 @@ public class AdditionalFlowCondition extends SourceSinkCondition {
      */
     public boolean isEmpty() {
         return (classNamesOnPath == null || classNamesOnPath.isEmpty())
-                && (signaturesOnPath == null || signaturesOnPath.isEmpty());
+                && (signaturesOnPath == null || signaturesOnPath.isEmpty())
+                && (signaturesOnReceiverPath == null || signaturesOnReceiverPath.isEmpty());
     }
 
     @Override
@@ -269,6 +350,7 @@ public class AdditionalFlowCondition extends SourceSinkCondition {
         int result = 1;
         result = prime * result + ((classNamesOnPath == null) ? 0 : classNamesOnPath.hashCode());
         result = prime * result + ((signaturesOnPath == null) ? 0 : signaturesOnPath.hashCode());
+        result = prime * result + ((signaturesOnReceiverPath == null) ? 0 : signaturesOnReceiverPath.hashCode());
         result = prime * result + ((excludedClassNames == null) ? 0 : excludedClassNames.hashCode());
         return result;
     }
@@ -292,6 +374,11 @@ public class AdditionalFlowCondition extends SourceSinkCondition {
                 return false;
         } else if (!signaturesOnPath.equals(other.signaturesOnPath))
             return false;
+        if (signaturesOnReceiverPath == null) {
+            if (other.signaturesOnReceiverPath != null)
+                return false;
+        } else if (!signaturesOnReceiverPath.equals(other.signaturesOnReceiverPath))
+            return false;
         if (excludedClassNames == null) {
             if (other.excludedClassNames != null)
                 return false;
@@ -305,6 +392,7 @@ public class AdditionalFlowCondition extends SourceSinkCondition {
         return "AdditionalFlowCondition: " +
                 "classNamesOnPath=" + classNamesOnPath +
                 ", signaturesOnPath=" + signaturesOnPath +
+                ", signaturesOnReceiverPath=" + signaturesOnReceiverPath +
                 ", excludedClasses=" + excludedClassNames;
     }
 }

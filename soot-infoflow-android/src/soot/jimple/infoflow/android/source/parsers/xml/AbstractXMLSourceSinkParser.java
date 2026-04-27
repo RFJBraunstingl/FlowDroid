@@ -111,6 +111,7 @@ public abstract class AbstractXMLSourceSinkParser {
 		protected ICategoryFilter categoryFilter = null;
 
 		private Set<String> signaturesOnPath = new HashSet<>();
+		private Set<String> signaturesOnReceiverPath = new HashSet<>();
 		private Set<String> classNamesOnPath = new HashSet<>();
 
 		private Set<String> excludedClassNames = new HashSet<>();
@@ -173,6 +174,10 @@ public abstract class AbstractXMLSourceSinkParser {
 
 			case XMLConstants.SIGNATURE_ON_PATH_TAG:
 				handleStarttagSignatureOnPath(attributes);
+				break;
+
+			case XMLConstants.SIGNATURE_ON_RECEIVER_PATH_TAG:
+				handleStarttagSignatureOnReceiverPath(attributes);
 				break;
 
 			case XMLConstants.CLASS_NAME_ON_PATH_TAG:
@@ -286,6 +291,15 @@ public abstract class AbstractXMLSourceSinkParser {
 			}
 		}
 
+		protected void handleStarttagSignatureOnReceiverPath(Attributes attributes) {
+			String signature = getStringAttribute(attributes, XMLConstants.SIGNATURE_ATTRIBUTE);
+			if (signature != null) {
+				if (signaturesOnReceiverPath == null)
+					signaturesOnReceiverPath = new HashSet<>();
+				signaturesOnReceiverPath.add("<" + signature + ">");
+			}
+		}
+
 		protected void handleStarttagClassNameOnPath(Attributes attributes) {
 			String className = getStringAttribute(attributes, XMLConstants.CLASS_NAME_ATTRIBUTE);
 			if (className != null) {
@@ -390,12 +404,14 @@ public abstract class AbstractXMLSourceSinkParser {
 				break;
 
 			case XMLConstants.ADDITIONAL_FLOW_CONDITION_TAG:
-				if (!classNamesOnPath.isEmpty() || !signaturesOnPath.isEmpty()) {
+				if (!classNamesOnPath.isEmpty() || !signaturesOnPath.isEmpty()
+						|| !signaturesOnReceiverPath.isEmpty()) {
 					AdditionalFlowCondition additionalFlowCondition = new AdditionalFlowCondition(classNamesOnPath,
-							signaturesOnPath, excludedClassNames);
-					// Reset both for a new condition
+							signaturesOnPath, signaturesOnReceiverPath, excludedClassNames);
+					// Reset condition-specific state for a new condition
 					classNamesOnPath = new HashSet<>();
 					signaturesOnPath = new HashSet<>();
+					signaturesOnReceiverPath = new HashSet<>();
 
 					excludedClassNames = new HashSet<>();
 
